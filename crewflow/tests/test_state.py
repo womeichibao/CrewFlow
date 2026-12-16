@@ -96,6 +96,100 @@ class StateCliTests(unittest.TestCase):
     def transfer(self, expected=0):
         return self.run_cli("transfer", "--user-approved", "--actor-session", "p1", "--expected-revision", "0", "--draft", ".agents/handoffs/.drafts/m-1.json", expected=expected)
 
+    def handoff(self, message, role, sender, *, claim=True, expected=0, **fields):
+        revision = self.read_json(self.root / ".agents/state.json")["revision"]
+        target = {"product": "p1", "tester": "t1", "developer": "d1"}[role]
+        self.write_draft(message_id=message, type="test report" if role == "product" else "test task",
+                         sender_session=sender, recipient_role=role, recipient_session=target,
+                         allowed_paths=[], **fields)
+        approval = ["--user-approved"] if sender == "p1" else []
+        self.run_cli("transfer", *approval, "--actor-session", sender, "--expected-revision", str(revision),
+                     "--draft", str(self.draft), expected=expected)
+        if claim and not expected:
+            self.run_cli("claim", "--session", target, "--message-id", message, "--expected-revision", str(revision + 1))
+
+    def delivery(self, expected=0):
+        before = (self.root / ".agents/state.json").read_bytes()
+        result = self.run_cli("delivery", "--session", "p1", expected=expected)
+        self.assertEqual(before, (self.root / ".agents/state.json").read_bytes())
+        return result.stdout
+
+    def test_latest_claimed_results_and_targeted_regression(self):
+        scope = {"AC-1": ["AGENTS.md"], "AC-2": ["AGENTS.md"]}
+        ok = {"status": "passed", "observation": "预填正确，未发送"}
+        self.handoff("q1", "tester", "p1", test_scope=scope)
+        self.handoff("r1", "product", "t1", test_request="q1", test_results=dict.fromkeys(scope, ok), claim=False)
+        self.delivery(3)
+        self.run_cli("claim", "--session", "p1", "--message-id", "r1", "--expected-revision", "3")
+        self.delivery()
+        for i, outcome in enumerate(("failed", "blocked", "passed"), start=2):
+            self.handoff(f"q{i}", "tester", "p1", test_scope={"AC-1": ["AGENTS.md"]})
+            self.delivery(3)
+            self.handoff(f"r{i}", "product", "t1", test_request=f"q{i}",
+                         test_results={"AC-1": {"status": outcome, "observation": "现场记录"}})
+            output = self.delivery(0 if outcome == "passed" else 3)
+            self.assertIn(f"AC-1 | q{i} → r{i} | {outcome}", output)
+            self.assertIn("AC-2 | q1 → r1 | passed", output)
+
+    def test_missing_case_and_legacy_round_cannot_reuse_old_success(self):
+        self.delivery(3)
+        self.handoff("q1", "tester", "p1", test_scope={"A": ["AGENTS.md"], "B": ["AGENTS.md"]})
+        self.handoff("r1", "product", "t1", test_request="q1",
+                     test_results={"A": {"status": "passed", "observation": "已展示"}})
+        self.assertIn("B | q1 → 无回报 | 缺少结果", self.delivery(3))
+        self.handoff("q2", "tester", "p1")
+        self.handoff("r2", "product", "t1")
+        self.assertNotIn("r1", self.delivery(3))
+
+    def test_review_checks_inputs_artifacts_and_claimed_handoffs(self):
+        (self.root / "menu.py").write_text("menu")
+        (self.root / "result.md").write_text("result")
+        self.handoff("q1", "tester", "p1", test_scope={"A": ["menu.py"]})
+        self.handoff("r1", "product", "t1", test_request="q1", test_results={
+            "A": {"status": "passed", "observation": "已展示", "artifact": "result.md"}})
+        for name in ("menu.py", "result.md", ".agents/handoffs/q1.json", ".agents/handoffs/r1.json"):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"!")
+                self.assertIn(name, self.delivery(3))
+                path.write_bytes(original)
+                self.delivery()
+        (self.root / "result.md").unlink()
+        self.assertIn("result.md", self.delivery(3))
+
+    def test_drift_during_testing_remains_visible_after_restore(self):
+        source = self.root / "menu.py"
+        source.write_text("old")
+        self.handoff("q1", "tester", "p1", test_scope={"A": ["menu.py"]})
+        source.write_text("new")
+        self.handoff("r1", "product", "t1", test_request="q1",
+                     test_results={"A": {"status": "passed", "observation": "已展示"}})
+        source.write_text("old")
+        self.assertIn("menu.py", self.delivery(3))
+
+    def test_change_of_task_or_baseline_requires_new_evidence(self):
+        self.handoff("q1", "tester", "p1", test_scope={"A": ["AGENTS.md"]})
+        self.handoff("r1", "product", "t1", test_request="q1",
+                     test_results={"A": {"status": "passed", "observation": "已展示"}})
+        self.delivery()
+        self.run_cli("update", "--actor-session", "p1", "--expected-revision", "4", "--reason", "new scope",
+                     "--set", 'baseline="PRD-2"')
+        self.assertNotIn("r1", self.delivery(3))
+
+    def test_result_scope_is_bound_to_the_assignment(self):
+        self.run_cli("delivery", "--session", "t1", expected=2)
+        for scope in ({}, {"A": []}, {"A": ["../outside"]}, {"A": ["missing.py"]}):
+            self.handoff("q1", "tester", "p1", test_scope=scope, expected=2)
+        self.handoff("q1", "developer", "p1", test_scope={"A": ["AGENTS.md"]}, expected=2)
+        self.handoff("q1", "tester", "p1", test_scope={"A": ["AGENTS.md"]})
+        ok = {"status": "passed", "observation": "已展示"}
+        for request, result in (("old", {"A": ok}), ("q1", {"B": ok}), ("q1", {"A": {"status": "passed"}}),
+                                ("q1", {"A": dict(ok, artifact="../log")}), ("q1", {"A": dict(ok, status="unknown")})):
+            self.handoff("r1", "product", "t1", test_request=request, test_results=result, expected=2)
+        self.handoff("r1", "product", "t1", test_request="q1", test_results={"A": ok})
+        self.delivery()
+
     def test_outbound_approval_precedes_freeze(self):
         path = self.root / ".agents/state.json"
         before = path.read_bytes()

@@ -13,8 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 PROJECT_API = 1
+TASK_FIELDS = ("project_root", "branch", "phase", "batch", "task", "baseline")
 ROLE_NAMES = ("product", "developer", "tester")
 RESERVED_STATUSES = {"unbound", "transferring"}
 EDITABLE_FIELDS = {
@@ -382,6 +383,7 @@ def command_update(root, args):
         raise StateError("当前会话没有可用的写入权")
     if not args.reason.strip():
         raise StateError("更新状态必须填写 reason")
+    previous_scope = [state.get(key) for key in TASK_FIELDS]
     for assignment in args.set_values:
         if "=" not in assignment:
             raise StateError(f"状态字段须写为 field=JSON：{assignment}")
@@ -397,9 +399,112 @@ def command_update(root, args):
     if state.get("status") in ("unbound", "transferring"):
         raise StateError("update 不能设置 unbound 或 transferring 状态")
     validate_paths(state.get("allowed_paths"), "allowed_paths", root)
+    if previous_scope != [state.get(key) for key in TASK_FIELDS]:
+        state.pop("test_checks", None)
     append_event(state, "update", args.actor_session, reason=args.reason.strip())
     save_state(root, state, sessions)
     print(f"状态已更新：revision {state['revision']}")
+
+
+def file_digest(root, name):
+    validate_paths([name], "验收文件", root)
+    path = root / name
+    if not path.is_file():
+        raise StateError(f"缺少验收文件：{name}")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def changed_files(root, versions):
+    changed = []
+    for name, expected in versions.items():
+        try:
+            if file_digest(root, name) == expected:
+                continue
+        except (OSError, StateError):
+            pass
+        changed.append(name)
+    return changed
+
+
+def prepare_checks(root, state, sessions, draft):
+    """Freeze only this round's checks. They become current on claim."""
+    dispatch = draft["recipient_role"] == "tester"
+    returning = draft["sender_session"] == sessions["roles"].get("tester")
+    if "test_scope" in draft and not dispatch:
+        raise StateError("只有主业务派测可指定 test_scope")
+    if "test_results" in draft and not returning:
+        raise StateError("只有测试回传可填写 test_results")
+    if dispatch:
+        if "test_scope" not in draft:
+            return {}  # A legacy test round has unknown coverage.
+        scope = draft["test_scope"]
+        if not state.get("task") or not state.get("baseline") or not isinstance(scope, dict) or not scope:
+            raise StateError("结构化派测需要任务、基线和非空 test_scope")
+        checks = {}
+        for key, paths in scope.items():
+            validate_paths(paths, "test_scope", root)
+            if not key.strip() or not paths:
+                raise StateError("每项须有验收编号和被测文件")
+            checks[key] = {"request": draft["message_id"], "files": {p: file_digest(root, p) for p in paths}}
+        return checks
+    if not returning:
+        return None
+
+    request = state.get("last_message")
+    current = {k: v for k, v in state.get("test_checks", {}).items() if v["request"] == request}
+    results = draft.get("test_results", {})
+    if "test_results" in draft and (not current or draft.get("test_request") != request):
+        raise StateError("test_request 必须匹配本轮已认领的派测消息")
+    if not isinstance(results, dict) or not results.keys() <= current.keys():
+        raise StateError("test_results 只能包含本轮派测的验收编号")
+    checks = {}
+    for key, result in results.items():
+        if not isinstance(result, dict) or result.get("status") not in ("passed", "failed", "blocked"):
+            raise StateError(f"{key} 缺少有效的测试结果")
+        if not isinstance(result.get("observation"), str) or not result["observation"].strip():
+            raise StateError(f"{key} 必须说明实测现象或阻塞原因")
+        item = dict(current[key], status=result["status"], report=draft["message_id"])
+        item["drift"] = changed_files(root, item["files"])
+        if "artifact" in result:
+            name = result["artifact"]
+            item["artifact"] = {name: file_digest(root, name)}
+        checks[key] = item
+    return checks or None
+
+
+def command_delivery(root, args):
+    state, sessions = validate_state(root)
+    if args.session != sessions["roles"].get("product"):
+        raise StateError("请由已绑定的主业务核对交付")
+    print(f"任务 {state.get('task')} | 基线 {state.get('baseline')} | revision {state['revision']}")
+    if state.get("pending_transfer") or state.get("write_owner") != args.session:
+        print("交接未完成或执行角色仍持权，先核对当前交接。")
+        return 3
+    checks = state.get("test_checks")
+    if not checks:
+        print("当前任务没有可自动核对的派测记录，按冻结验收项人工核对。")
+        return 3
+    ready = True
+    for key, item in checks.items():
+        status = item.get("status", "缺少结果")
+        changed = changed_files(root, item["files"]) + changed_files(root, item.get("artifact", {}))
+        for ref in ("request", "report"):
+            if ref in item:
+                changed += changed_files(root, {f".agents/handoffs/{item[ref]}.json": item[f"{ref}_sha256"]})
+        problems = list(dict.fromkeys(item.get("drift", []) + changed))
+        detail = f"，需复核，文件变化或不可读：{', '.join(problems)}" if problems else ""
+        print(f"{key} | {item['request']} → {item.get('report', '无回报')} | {status}{detail}")
+        if status != "passed" or problems:
+            ready = False
+    latest, bindings = validate_state(root)
+    if latest["revision"] != state["revision"] or sessions != bindings:
+        raise StateError("核对期间状态或绑定有变化，本轮结果作废")
+    print("已登记项证据一致，请人工核对覆盖范围和业务结论。" if ready else "存在验收缺口，请核对上述项目。")
+    return 0 if ready else 3
 
 
 def command_transfer(root, args):
@@ -430,7 +535,7 @@ def command_transfer(root, args):
     validate_route(sessions, draft)
     if args.actor_session == sessions["roles"]["product"] and not args.user_approved:
         raise StateError("主业务外发须逐条获得用户确认后使用 --user-approved")
-    for field in ("project_root", "branch", "phase", "batch", "task", "baseline"):
+    for field in TASK_FIELDS:
         expected = str(root) if field == "project_root" else state.get(field)
         if draft.get(field) != expected:
             raise StateError(f"交接草稿 {field} 与当前项目状态不一致")
@@ -444,6 +549,7 @@ def command_transfer(root, args):
     if draft["target_status"] in RESERVED_STATUSES:
         raise StateError("target_status 不能使用 unbound 或 transferring")
 
+    checks = prepare_checks(root, state, sessions, draft)
     new_revision = state["revision"] + 1
     handoff_relative = f".agents/handoffs/{message_id}.json"
     handoff = dict(draft)
@@ -462,6 +568,8 @@ def command_transfer(root, args):
         "revision": new_revision,
         "handoff_sha256": handoff_digest,
     }
+    if checks is not None:
+        pending["test_checks"] = checks
     state["status"] = "transferring"
     state["write_owner"] = None
     state["allowed_paths"] = []
@@ -494,6 +602,13 @@ def command_claim(root, args):
         raise StateError("交接 revision 已过期")
     if not recipient_is_bound(sessions, pending["recipient_role"], args.session):
         raise StateError("当前会话不再绑定到目标角色")
+    if "test_checks" in pending:
+        if not pending["test_checks"]:
+            state.pop("test_checks", None)
+        for key, item in pending["test_checks"].items():
+            ref = "report" if "report" in item else "request"
+            item[f"{ref}_sha256"] = pending["handoff_sha256"]
+            state.setdefault("test_checks", {})[key] = item
     state["write_owner"] = args.session
     state["allowed_paths"] = pending["allowed_paths"]
     state["status"] = pending["target_status"]
@@ -525,6 +640,7 @@ def command_recover(root, args):
     validate_paths(args.allowed_path, "allowed_paths", root)
     message_id = pending["message_id"] if pending else None
     state["pending_transfer"] = None
+    state.pop("test_checks", None)
     state["write_owner"] = args.new_owner_session
     state["allowed_paths"] = args.allowed_path
     state["status"] = args.status
@@ -538,6 +654,8 @@ def build_parser():
     parser.add_argument("--project-root", help="项目根目录；默认从当前目录向上查找")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate", help="校验角色绑定、写入权、交接和 revision 历史")
+    delivery = commands.add_parser("delivery", help="只读核对当前任务已认领的测试证据")
+    delivery.add_argument("--session", required=True)
     check = commands.add_parser("check", help="只读检查规则版本与会话任务责任")
     check.add_argument("--session", required=True)
     check.add_argument("--loaded-version", help="本会话实际加载的完整版本标识")
@@ -592,6 +710,8 @@ def main():
             command_validate(root)
         elif args.command == "check":
             return checkpoint(root, args)
+        elif args.command == "delivery":
+            return command_delivery(root, args)
         else:
             with state_write_lock(root):
                 check_entry(root)
