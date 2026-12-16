@@ -1,0 +1,4 @@
+interface:
+  display_name: "CrewFlow · 多会话研发协作"
+  short_description: "未接入时点名使用，初始化后按需协调需求、开发与测试会话"
+  default_prompt: "使用 $crewflow 检查当前协作状态；尚未接入时按我的请求分析客户需求或预览接入方案。"

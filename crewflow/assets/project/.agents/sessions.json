@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "project_root": null,
+  "roles": {
+    "product": null,
+    "developer": null,
+    "tester": null,
+    "designer": null
+  },
+  "requirements": {}
+}

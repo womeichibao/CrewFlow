@@ -1,0 +1,12 @@
+/.agents/sessions.json
+/.agents/state.json
+/.agents/state.lock
+/.agents/state.json.bak
+/.agents/state.json.tmp
+/.agents/memory/
+/.agents/handoffs/
+/.agents/reviews/
+/.agents/requirements/
+/.agents/archive/
+/.agents/tasks/
+/.agents/baselines/

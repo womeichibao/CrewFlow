@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "project_root": null,
+  "revision": 0,
+  "history_start_revision": 0,
+  "history": [],
+  "status": "unbound",
+  "branch": null,
+  "phase": null,
+  "batch": null,
+  "task": null,
+  "baseline": null,
+  "write_owner": null,
+  "allowed_paths": [],
+  "pending_transfer": null,
+  "last_message": null,
+  "review_snapshot": null,
+  "documents": {
+    "prd": "docs/01-产品需求/产品需求文档.md",
+    "requests": "docs/01-产品需求/需求清单.md",
+    "plan": "docs/02-项目管理/开发计划.md",
+    "progress": "docs/02-项目管理/项目进度.md",
+    "development": "docs/03-开发文档/",
+    "testing": "docs/04-测试文档/",
+    "bugs": "docs/05-缺陷管理/Bug清单.md",
+    "acceptance": "docs/06-交付验收/"
+  }
+}
