@@ -190,6 +190,40 @@ class StateCliTests(unittest.TestCase):
         self.handoff("r1", "product", "t1", test_request="q1", test_results={"A": ok})
         self.delivery()
 
+    def test_product_check_tracks_pending_claim_and_actual_return(self):
+        def inspect():
+            path = self.root / ".agents/state.json"
+            before = path.read_bytes()
+            output = self.run_cli("check", "--session", "p1").stdout
+            self.assertEqual(path.read_bytes(), before)
+            return output
+
+        self.transfer()
+        self.assertIn("m-1 → developer 待认领", inspect())
+        self.run_cli("claim", "--session", "d1", "--message-id", "m-1", "--expected-revision", "1")
+        self.run_cli("update", "--actor-session", "d1", "--expected-revision", "2", "--reason", "follow-up")
+        work = inspect()
+        self.assertIn("已认领 m-1 | product → developer", work)
+        self.assertIn("claim | revision 2", work)
+        self.assertIn("尚未交还", work)
+        self.assertIn("Review 快照", work)
+        self.handoff("r1", "product", "d1", claim=False)
+        self.assertIn("r1 → product 待认领", inspect())
+        self.run_cli("claim", "--session", "p1", "--message-id", "r1", "--expected-revision", "4")
+        self.assertIn("已认领 r1 | developer → product", inspect())
+        self.run_cli("update", "--actor-session", "p1", "--expected-revision", "5", "--set", 'task="T2"',
+                     "--reason", "next task")
+        self.assertNotIn("已认领 r1", inspect())
+
+    def test_recovery_does_not_count_as_a_report(self):
+        self.transfer()
+        self.run_cli("claim", "--session", "d1", "--message-id", "m-1", "--expected-revision", "1")
+        self.run_cli("recover", "--expected-revision", "2", "--expected-old-session", "d1",
+                     "--new-owner-session", "p1", "--reason", "confirmed", "--user-approved")
+        output = self.run_cli("check", "--session", "p1").stdout
+        self.assertIn("已恢复接手", output)
+        self.assertNotIn("已认领 m-1", output)
+
     def test_outbound_approval_precedes_freeze(self):
         path = self.root / ".agents/state.json"
         before = path.read_bytes()

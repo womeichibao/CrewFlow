@@ -321,6 +321,51 @@ def command_validate(root):
         print(f"{pending['message_id']} 待 {pending['recipient_role']} 认领；状态文件不能证明已投递。先核对工具回执和接收记录，勿重复 transfer。")
 
 
+def product_status(root, state, bindings):
+    roles = {session: role for role, session in bindings.items() if session}
+    event = next((e for e in reversed(state.get("history", []))
+                  if e.get("operation") in ("claim", "recover", "transfer")), None)
+    if event:
+        print(f"最近交接操作 {event['operation']} | revision {event['revision']} | {event.get('at', '时间未知')}")
+    pending = state.get("pending_transfer")
+    if pending:
+        print(f"已冻结，{roles[pending['sender_session']]} → {pending['recipient_role']}，无人持权。")
+        return
+    owner = state.get("write_owner")
+    if not owner:
+        print("尚未登记写入权，核对绑定和初始化进度。")
+        return
+    role = roles[owner]
+    print(f"当前持权 {role} | {owner}")
+    if event and event["operation"] == "recover":
+        print("已恢复接手，先核对恢复原因、未完成工作和授权范围，不沿用旧认领。")
+        return
+    if event and event["operation"] == "claim":
+        message = event.get("message_id")
+        if not isinstance(message, str) or not MESSAGE_ID.fullmatch(message):
+            raise StateError("认领历史缺少有效消息 ID")
+        path = f".agents/handoffs/{message}.json"
+        validate_paths([path], "交接记录", root)
+        try:
+            record = read_json(root / path)
+        except (OSError, StateError) as error:
+            print(f"无法读取最近认领 {message}，请核对原交接：{error}")
+            return
+        if (isinstance(record, dict) and record.get("message_id") == message and
+                record.get("recipient_session") == owner and
+                all(record.get(key) == state.get(key) for key in TASK_FIELDS)):
+            source = roles.get(record.get("sender_session"), "原会话")
+            print(f"已认领 {message} | {source} → {role}")
+            if role == "product" and source == "tester":
+                print("已收到测试回报，运行 delivery 核对证据。")
+        else:
+            print("最近认领与当前任务或绑定不匹配，单独核对当前任务。")
+    if role != "product":
+        print("尚未交还，先核对执行进度、阻塞和回传记录。会话活动需另查。")
+        if role == "developer" and not state.get("review_snapshot"):
+            print("尚未登记 Review 快照，核对本次交付是否需要。")
+
+
 def checkpoint(root, args):
     state, sessions = validate_state(root)
     roles, requirements, _ = bound_sessions(sessions)
@@ -334,15 +379,18 @@ def checkpoint(root, args):
         print("首次加载或规则已更新：重新读取全局入口、角色和相关流程后再继续。")
         if args.loaded_version or args.finish:
             return 3
+    if role == "product":
+        product_status(root, state, bindings)
     pending = state.get("pending_transfer")
     if pending:
         print(f"{pending['message_id']} → {pending['recipient_role']} 待认领。仅凭状态无法确认投递，核对工具回执，不重复移交。")
         return 3 if args.finish and args.session in (pending['sender_session'], pending['recipient_session']) else 0
+    if role == "product":
+        if state.get("write_owner") == args.session:
+            print("主业务持权：核对回传、待决事项和下一步人工审批。")
+        return 0
     if state.get("write_owner") != args.session:
         print("本会话不持权；核对交接历史与原任务，不重复发送。")
-        return 0
-    if role == "product":
-        print("主业务持权：核对回传、待决事项和下一步人工审批。")
         return 0
     print(f"仍持有写入权，原消息 {state.get('last_message')}。核对原任务及追加工作；达标则正式回传，未达标说明阻塞和下一步。")
     if role == "developer":
