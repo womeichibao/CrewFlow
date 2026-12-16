@@ -16,6 +16,8 @@ python3 ~/.codex/skills/crewflow/scripts/state.py --project-root . check --sessi
 - `3`：有待处理事项。版本变化或收尾时未提供版本，先重新读取规则再用新版本复查；仍持权或交接未决则按 [任务收尾](protocol.md#finish) 核实证据。不要反复重试命令，也不要把待认领当作漏发。
 - `2`：入口、身份、状态或参数异常。旧入口按 [迁移](setup.md#upgrade) 处理，不兼容时暂停写入并请主业务确认迁移。无须为兼容的规则更新重建会话。
 
+主业务的 `check` 还会显示最近的交接操作、持权方或待认领的消息。若显示执行角色持权，核对该角色是否仍在工作、遇到阻塞或已完成但未回报。待认领仅说明交接已冻结，实际投递须查客户端回执。恢复接手与收到回报分别处理。
+
 ## 同一项目的并发操作
 
 `adopt`、`update`、`transfer`、`claim`、`recover` 共用 `.agents/state.lock`。脚本先取得独占锁，再读最新状态、核对 revision 与权限、处理交接记录并保存状态。同一 revision 的竞争操作最多一个成功。`validate` 只读当前已保存的快照，不创建锁文件，也不预留下一次写入权。
@@ -96,6 +98,43 @@ python3 ~/.codex/skills/crewflow/scripts/state.py --project-root . claim \
 ```
 
 认领只成功一次。重复或过期消息会报错，必须由主业务确认新的交接。
+
+<a id="delivery"></a>
+## 按验收项核对证据
+
+主业务派测时，把验收编号及会影响其结果的项目内文件放进原草稿。选用已 Review 的代码、共享组件或配置等实际输入，同一编号复测时列齐依赖。验收标准、待测入口和版本仍写在原口令里。没有可核对的文件时沿用普通报告，主业务人工核对。
+
+```json
+{
+  "test_scope": {
+    "AC-01": ["src/menu.ts", "src/prompts.ts"],
+    "AC-02": ["src/input.ts"]
+  }
+}
+```
+
+测试回传时，把下列字段加入原草稿。`test_request` 填本次认领的派测消息 ID。每项填写 `passed`、`failed` 或 `blocked`，在 `observation` 中说明实测现象或阻塞原因。可选 `artifact` 引用已有证据文件，简单任务直接写实测结果即可。上述路径均为项目内现存普通文件的相对路径。
+
+```json
+{
+  "test_request": "MSG-TEST-01",
+  "test_results": {
+    "AC-01": {"status": "passed", "observation": "切换菜单后显示对应示例"},
+    "AC-02": {"status": "failed", "observation": "切换后输入内容被覆盖", "artifact": "outputs/input.png"}
+  }
+}
+```
+
+主业务认领回报后和验收前运行以下只读检查。
+
+```sh
+python3 ~/.codex/skills/crewflow/scripts/state.py --project-root . delivery --session "$CODEX_THREAD_ID"
+```
+
+- `0` 表示已登记项均报告通过，派测、回报、被测文件及引用证据指纹一致。主业务仍需对照冻结清单确认有没有漏派、环境是否一致、实际证据是否支持结论，再走人工 Review 和验收。
+- `3` 表示未交还、缺记录、结果缺失、失败、阻塞或文件变化。按编号核实差异，只补缺口。`2` 表示身份、状态或参数有误。
+- 脚本在 `transfer` 时计算文件指纹，`claim` 后更新当前任务的 `test_checks`。同一编号新派测先清掉旧结果，回传缺项时保持缺口。只派测 `AC-02` 时保留 `AC-01` 并复核其文件。回传时已发现的版本差异即使后来还原也需核实。
+- 切换项目根、分支、阶段、批次、任务或基线，恢复写入权，或认领未列 `test_scope` 的派测时，清空自动核对索引，历史交接文件保留。旧项目直接沿用原交接，缺结构化记录时人工核对，无需重做已验证的工作。
 
 ## 故障恢复
 

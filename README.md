@@ -20,6 +20,7 @@
 | 准备提交代码或结束阶段 | [批次验收、增量 Review、Git 审批和阶段验收](#acceptance) |
 | 开发中又来了新需求 | [先记想法、分叉讨论、合并草稿或插单](#change) |
 | 上下文压缩、换会话、交接卡住 | [恢复现场、角色换绑和异常处理](#recovery) |
+| 担心遗漏回报、重复测试或旧结果失效 | [交回条件和验收证据](#evidence) |
 | 查文档、模板和命令 | [文件位置与完整规范](#resources) |
 
 **怎么用这些示例：** 在标明的会话中发给 Codex，不是在终端执行。示例以「客户管理」为主，替换成你的项目、功能、编号和实际路径即可。每个场景可以单独使用，不必从头走一遍。日常以主业务为入口；只在主业务会话逐条确认外发，其他角色直接向主业务回报。
@@ -403,6 +404,21 @@ CrewFlow 2.1 支持持续回传授权。使用全局入口的 2.0 项目无需�
 
 **停止自动回传**：在原执行会话说“撤销持续回传授权”。换项目、换绑或子需求结束后原授权失效。恢复会话时会核对原始授权；无法核实时再询问。只想发一次可说“仅授权将本次报告发给当前绑定的主业务”。[完整授权规则](crewflow/references/protocol.md#return-grant)
 
+<a id="evidence"></a>
+### 34 · 怎么知道任务卡在哪，哪些需要重测？
+
+在主业务会话按需选一句。
+
+| 时机 | 可以这样说 |
+|---|---|
+| 派工前 | 这次只改切换客户分组时保留搜索词。写清开发交什么就可以停，哪些留给测试。 |
+| 迟迟没回报 | 查一下谁还持权、上次交接到哪一步了。如果已经做完但没回传，先给我看提醒内容。 |
+| 准备验收 | 按冻结清单核对测试报告和当前文件，告诉我缺哪项、哪些可以复用。 |
+
+例如，切换分组和清空搜索都测过了，后来只修改了清空逻辑。主业务会先核对修改影响哪些验收项。如果两个功能共用的组件也变了，就一起复核。若只影响清空搜索，原切换结果仍可用。新一轮测试失败时保留失败结论。
+
+2.2 沿用原会话和审批流程。执行角色在原交接中登记被测文件和结果，主业务按[证据核对手册](crewflow/references/state-tool.md#delivery)检查。旧报告没有这些字段时人工核对。进度检查在会话工作时执行，空闲期间没有后台监控。
+
 <a id="resources"></a>
 ## 九、文件位置与完整规范
 
@@ -416,6 +432,10 @@ CrewFlow 2.1 支持持续回传授权。使用全局入口的 2.0 项目无需�
 | 需求讨论与写作 | [需求分析](crewflow/references/requirements.md) · [逐项澄清](crewflow/references/clarification.md) · [PRD 大纲](crewflow/assets/prd-outline.md) · [模块设计](crewflow/assets/prd-module.md) |
 | 交接与交付 | [协作协议](crewflow/references/protocol.md) · [研发流程](crewflow/references/delivery.md) · [交接模板](crewflow/assets/messages.md) · [正式文档模板](crewflow/assets/documents.md) |
 
-在桌面 `CrewFlow` 目录运行状态工具自动化测试：`python3 -B -m unittest discover -s crewflow/tests -v`。检查已接入项目的状态时，在**该项目根目录**运行 `python3 ~/.codex/skills/crewflow/scripts/state.py validate`。
+在本仓库根目录运行 `python3 -B -m unittest discover -s crewflow/tests -v` 验证状态工具。在**已接入项目的根目录**运行 `python3 ~/.codex/skills/crewflow/scripts/state.py validate` 检查协作状态。
+
+## 参与 CrewFlow 开发
+
+修改 CrewFlow 本身时，先在 [Issues](https://github.com/womeichibao/CrewFlow/issues) 说明使用场景和验收条件。从 `main` 新建分支，提交关联 Issue 的 PR，列出行为变化和验证结果。人工评审通过后合并。PR 正文可用 `Closes #编号` 关联对应的 Issue。
 
 [返回场景目录](#start)
